@@ -1,0 +1,77 @@
+# Example automation: reports a high-level alarm that came on and cleared while
+# Home Assistant, the network or the power was down. For the Shelly i4 script.
+#
+# It compares the i4's own alarm count with a counter of alarms already handled:
+#   - Alarm seen live: the counts match, so there is no second message.
+#   - Alarm still on: does nothing; your normal alarm automation handles it.
+#   - Alarm came and went unseen: one "already cleared" message.
+#
+# To use it:
+#   1. Create a Counter helper named "High level alarms handled".
+#   2. Create an automation, choose "Edit in YAML" and paste this in. Change the
+#      sensor.i4_... and binary_sensor.i4_... names to yours, and the notify action.
+#   3. Make a second automation that marks alarms you saw live as handled (or add
+#      these actions to the one that already tells you the alarm has cleared):
+#
+#        mode: restart
+#        triggers:
+#          - trigger: state
+#            entity_id: binary_sensor.i4_input_0
+#            from: "on"
+#            to: "off"
+#        actions:
+#          - delay: "00:00:02"  # let the i4's total arrive
+#          - action: counter.set_value
+#            target:
+#              entity_id: counter.high_level_alarms_handled
+#            data:
+#              value: "{{ states('sensor.i4_high_level_alarms_total') | int }}"
+alias: Missed high-level alarm
+mode: restart
+triggers:
+  - trigger: state
+    entity_id: sensor.i4_high_level_alarms_total
+    not_to: [unavailable, unknown]
+  # In case the i4 connected before automations were running
+  - trigger: homeassistant
+    event: start
+conditions: []
+actions:
+  - delay: "00:00:15"  # let the i4's values settle
+  - condition: state  # still on = your normal alarm automation handles it
+    entity_id: binary_sensor.i4_input_0
+    state: "off"
+  - condition: template
+    value_template: >-
+      {{ states('sensor.i4_high_level_alarms_total') | is_number
+         and states('counter.high_level_alarms_handled') | is_number }}
+  - variables:
+      alarm_total: "{{ states('sensor.i4_high_level_alarms_total') | int }}"
+  - variables:
+      alarms: "{{ alarm_total - states('counter.high_level_alarms_handled') | int }}"
+  - if: "{{ alarms > 0 }}"
+    then:
+      # After a power cut the i4 needs its clock back to know the start time
+      - wait_template: "{{ states('sensor.i4_last_alarm_start_unix_time') | int(0) > 0 }}"
+        timeout: "00:02:00"
+        continue_on_timeout: true
+      - variables:
+          start: "{{ states('sensor.i4_last_alarm_start_unix_time') | int(0) }}"
+          secs: "{{ states('sensor.i4_last_alarm_duration') | float(0) }}"
+      - action: notify.notify
+        data:
+          title: High-level alarm, already cleared
+          message: >-
+            The high-level alarm came on {{ '' if alarms == 1 else alarms ~ ' times ' }}and
+            cleared while Home Assistant couldn't see it.
+            {{ 'It' if alarms == 1 else 'The last one' }} started
+            {{ 'at ' ~ (start | timestamp_custom('%-I:%M %p on %b %-d')) if start > 0
+               else 'at an unknown time' }}
+            {%- if secs >= 90 %} and lasted {{ (secs / 60) | round(0) | int }} minutes
+            {%- elif secs > 0 %} and lasted {{ secs | round(0) | int }} seconds
+            {%- endif %}.
+  - action: counter.set_value  # mark as handled
+    target:
+      entity_id: counter.high_level_alarms_handled
+    data:
+      value: "{{ alarm_total }}"

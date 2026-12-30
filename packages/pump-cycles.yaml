@@ -22,8 +22,8 @@ substitutions:
   # Start and stop times are still taken from the first moment of the change.
   pump_hold_ms: "1000"
 
-  # After a restart, only watch for this long (ms), so a pump that is already
-  # running is not counted twice.
+  # After a restart that wasn't a power cut, only watch for this long (ms), so a
+  # pump that is already running is not counted twice.
   pump_learn_ms: "15000"
 
 globals:
@@ -48,7 +48,17 @@ sensor:
             if (std::isnan(x)) return;
             const bool on = x > static_cast<float>(${pump_on_watts});
 
-            // Just restarted: learn whether the pump is on, without counting it
+            // After a power cut the pump lost power too, so one that is already on
+            // is a new run: count it. (Reason 0 = power on, 6 = external reset)
+            #ifdef USE_ESP8266
+            static const uint32_t reason = ESP.getResetInfoPtr()->reason;
+            if (!learned && (reason == 0 || reason == 6)) {
+              learned = true;
+              id(pump_running).publish_state(false);
+            }
+            #endif
+
+            // Any other restart: learn whether the pump is on, without counting it
             if (!learned) {
               running = on;
               if (now < ${pump_learn_ms}) return;
