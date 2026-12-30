@@ -1,0 +1,71 @@
+# Pump cycles per hour, for Home Assistant
+#
+# Works from the running total that the plug or Shelly i4 keeps itself, so runs
+# during an outage are still counted once the device reconnects.
+#   - Several runs arriving at once (after an outage) are spread over the gap.
+#   - The values hold steady while the device is offline, instead of dropping.
+#   - If the device's total is reset, counting carries on from there.
+#
+# Makes three sensors: the past hour, the hour before that, and the hour before
+# that. The two older ones let you spot a sudden drop (see low_count_alert.yaml).
+#
+# Put this in a file in the folder you load with
+#   template: !include_dir_merge_list templates/
+# or paste it under "template:" in configuration.yaml.
+#
+# SETTINGS: change only the lines marked EDIT.
+- triggers:
+    - trigger: state
+      entity_id: &total sensor.sump_pump_pump_cycles_total  # EDIT: your device's "Pump cycles total"
+    # Moves runs from one hour to the next as they age
+    - trigger: time_pattern
+      minutes: "/1"
+  actions:
+    - variables:
+        total_sensor: *total
+        # EDIT if you rename the first sensor below: its own entity ID
+        me: sensor.sump_cycles_last_hour
+        now_ts: "{{ now().timestamp() | int }}"
+        total: "{{ states(total_sensor) | float(-1) | int }}"
+        old_total: "{{ state_attr(me, 'last_total') | int(-1) }}"
+        old_cycle: "{{ state_attr(me, 'last_cycle') | int(now_ts) }}"
+        new_cycles: >-
+          {% if total < 0 or old_total < 0 %}0
+          {% elif total >= old_total %}{{ total - old_total }}
+          {% else %}{{ total }}{% endif %}
+        # When each run of the past 3 hours happened
+        times: >-
+          {% set ns = namespace(t=(state_attr(me, 'cycle_times') or []) | list) %}
+          {% for k in range(1, new_cycles + 1) %}
+          {% set ns.t = ns.t + [(old_cycle + (now_ts - old_cycle) * k / new_cycles) | int] %}
+          {% endfor %}
+          {{ ns.t | select('gt', now_ts - 10800) | list }}
+  sensor:
+    - name: Sump cycles last hour  # EDIT: any name you like
+      unique_id: sump_cycles_last_hour
+      icon: mdi:chart-line
+      unit_of_measurement: cycles
+      state_class: measurement
+      state: >-
+        {{ this.state if total < 0 and this.state | is_number
+           else times | select('gt', now_ts - 3600) | list | count }}
+      attributes:
+        last_total: "{{ total if total >= 0 else old_total }}"
+        last_cycle: "{{ now_ts if new_cycles > 0 else old_cycle }}"
+        cycle_times: "{{ times }}"
+    - name: Sump cycles 2 hours ago  # from 2 hours ago to 1 hour ago
+      unique_id: sump_cycles_2_hours_ago
+      icon: mdi:chart-line
+      unit_of_measurement: cycles
+      state_class: measurement
+      state: >-
+        {{ this.state if total < 0 and this.state | is_number
+           else times | select('gt', now_ts - 7200) | select('le', now_ts - 3600) | list | count }}
+    - name: Sump cycles 3 hours ago  # from 3 hours ago to 2 hours ago
+      unique_id: sump_cycles_3_hours_ago
+      icon: mdi:chart-line
+      unit_of_measurement: cycles
+      state_class: measurement
+      state: >-
+        {{ this.state if total < 0 and this.state | is_number
+           else times | select('le', now_ts - 7200) | list | count }}

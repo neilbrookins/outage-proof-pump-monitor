@@ -1,0 +1,23 @@
+# Example: an Athom plug (the version without a relay) monitoring a sump pump.
+# If your plug is already set up in ESPHome, only add the "pump:" line under
+# packages: and the pump settings under substitutions:.
+substitutions:
+  name: sump-pump
+  friendly_name: Sump pump
+  pump_on_watts: "50"  # my pump draws about 700 W; a 50 W condensate pump uses 11
+
+packages:
+  athom: github://athom-tech/athom-configs/athom-without-relay-plug.yaml
+  pump: github://neilbrookins/outage-proof-pump-monitor/packages/pump-cycles.yaml@main
+
+esphome:
+  name: ${name}
+  name_add_mac_suffix: false
+
+api:
+  encryption:
+    key: !secret sump_pump_api_key
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password

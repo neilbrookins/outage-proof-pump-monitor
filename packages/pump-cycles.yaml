@@ -1,0 +1,131 @@
+# Outage-proof pump monitoring for an ESPHome power plug
+#
+# The plug counts and times each pump run itself, so nothing is lost or
+# stretched while Wi-Fi, the router or Home Assistant is down.
+#
+# Works with plugs that use the CSE7766 power chip (such as Athom plugs).
+# Use it from your plug's own YAML; see examples/ for how.
+#
+# SETTINGS: override any of these under "substitutions:" in your plug's YAML.
+# You should not need to change anything below them.
+substitutions:
+  # The "id:" of the cse7766 sensor in your plug's config.
+  # athom_cse7766 is the one in Athom's own package.
+  power_chip_id: athom_cse7766
+
+  # Watts that mean "the pump is running". Pick a value well above idle and well
+  # below normal running power. Examples: a 700 W sump pump uses 50, and a
+  # 50 W condensate pump uses 11.
+  pump_on_watts: "50"
+
+  # How long (ms) a change must last before it counts, to ignore brief blips.
+  # Start and stop times are still taken from the first moment of the change.
+  pump_hold_ms: "1000"
+
+  # After a restart, only watch for this long (ms), so a pump that is already
+  # running is not counted twice.
+  pump_learn_ms: "15000"
+
+globals:
+  - id: pump_cycle_count
+    type: int
+    # Kept across restarts. Can start again from 0 if you change what the plug
+    # saves (for example by adding this package); Home Assistant allows for that.
+    restore_value: true
+    initial_value: '0'
+
+sensor:
+  - id: !extend ${power_chip_id}
+    power:
+      # Uses the plug's fast, unsmoothed readings. The normal power reports to
+      # Home Assistant are not changed.
+      on_raw_value:
+        - lambda: |-
+            static bool learned = false, running = false, pending = false;
+            static bool has_start = false, has_stop = false;
+            static uint32_t started = 0, stopped = 0, edge = 0;
+            const uint32_t now = millis();
+            if (std::isnan(x)) return;
+            const bool on = x > static_cast<float>(${pump_on_watts});
+
+            // Just restarted: learn whether the pump is on, without counting it
+            if (!learned) {
+              running = on;
+              if (now < ${pump_learn_ms}) return;
+              learned = true;
+              id(pump_running).publish_state(running);
+              return;
+            }
+
+            // Wait until a change has lasted pump_hold_ms
+            if (on == running) { pending = false; return; }
+            if (!pending) { pending = true; edge = now; return; }
+            if (now - edge < ${pump_hold_ms}) return;
+            pending = false;
+            running = on;
+            id(pump_running).publish_state(on);
+
+            // A time whose start was not seen since the restart is skipped
+            if (on) {
+              id(pump_cycle_count) += 1;
+              id(pump_cycles_total).update();
+              if (has_start) id(last_cycle_interval).publish_state((edge - started) / 60000.0f);
+              if (has_stop) id(last_off_time).publish_state((edge - stopped) / 60000.0f);
+              started = edge;
+              has_start = true;
+            } else {
+              if (has_start) id(last_run_time).publish_state((edge - started) / 1000.0f);
+              stopped = edge;
+              has_stop = true;
+            }
+
+  - platform: template
+    id: pump_cycles_total
+    name: "Pump cycles total"
+    icon: mdi:counter
+    unit_of_measurement: cycles
+    accuracy_decimals: 0
+    state_class: total_increasing
+    entity_category: diagnostic
+    update_interval: 60s
+    lambda: 'return id(pump_cycle_count);'
+
+  # The next three are sent once per run, and again when the plug reconnects
+  - platform: template
+    id: last_cycle_interval
+    name: "Last cycle interval"  # start to start
+    icon: mdi:timer-outline
+    device_class: duration
+    unit_of_measurement: min
+    accuracy_decimals: 2
+    state_class: measurement
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: last_off_time
+    name: "Last off time"  # stop to next start
+    icon: mdi:timer-outline
+    device_class: duration
+    unit_of_measurement: min
+    accuracy_decimals: 2
+    state_class: measurement
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: last_run_time
+    name: "Last run time"  # start to stop
+    icon: mdi:timer-outline
+    device_class: duration
+    unit_of_measurement: s
+    accuracy_decimals: 1
+    state_class: measurement
+    entity_category: diagnostic
+    update_interval: never
+
+binary_sensor:
+  # Sent the moment it changes, not with the regular power reports
+  - platform: template
+    id: pump_running
+    name: "Pump running"
+    icon: mdi:pump
+    device_class: running

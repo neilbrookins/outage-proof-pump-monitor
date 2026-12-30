@@ -1,0 +1,28 @@
+# Example automation: warns when a pump suddenly runs much less than it did.
+#
+# Alerts when the past hour had over 3 fewer runs than the average of the two
+# hours before. It uses the counts from pump_cycles_per_hour.yaml, so a Wi-Fi,
+# router or Home Assistant outage doesn't set it off.
+#
+# To use it: create an automation, choose "Edit in YAML" and paste this in.
+# Change the notify action, and the 3 if your pump runs less often.
+alias: Sump last hour less than average of previous two hours
+triggers:
+  - trigger: time_pattern
+    minutes: "*"
+    seconds: "5"
+conditions:
+  - condition: template
+    value_template: >-
+      {{ (states('sensor.sump_cycles_last_hour') | float + 3)
+         < (states('sensor.sump_cycles_2_hours_ago') | float
+            + states('sensor.sump_cycles_3_hours_ago') | float) / 2 }}
+actions:
+  - action: notify.notify  # EDIT: your phone's notify action
+    data:
+      message: |-
+        Sump 1 hour ago {{ states('sensor.sump_cycles_last_hour') }}
+        Sump 2 hours ago {{ states('sensor.sump_cycles_2_hours_ago') }}
+        Sump 3 hours ago {{ states('sensor.sump_cycles_3_hours_ago') }}
+  - delay: "00:10:00"  # at most one alert every 10 minutes
+mode: single
